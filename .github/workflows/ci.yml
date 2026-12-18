@@ -124,7 +124,7 @@ jobs:
     # Deploy only, never for a pull_request -- `on: pull_request` above has
     # no branch/fork restriction of its own, so without this guard *any*
     # PR (a real one from this repo, not just a fork/Dependabot one that
-    # happens to lack AWS secrets) would build and ecspresso-deploy
+    # happens to lack AWS secrets) would build and deploy
     # whatever's on that branch straight to production, merged or not.
     # Confirmed live on paradox-scores: an exploratory, explicitly-
     # not-ready-to-merge branch got deployed exactly this way.
@@ -144,7 +144,7 @@ jobs:
         uses: docker/setup-qemu-action@v3
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
-      - name: AWS credentials for ECS access
+      - name: AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
@@ -166,10 +166,19 @@ jobs:
             GIT_COMMIT_SHA=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Setup ecspresso
-        uses: kayac/ecspresso@v2
-      - name: Deploy App
-        run: ecspresso deploy --config ./ecs-app.yml
-      - name: Deploy Sidekiq
-        run: ecspresso deploy --config ./ecs-sidekiq.yml
+      # The server does the rest: deploy-app in the ansible repo, run through SSM.
+      - name: Deploy to k3s
+        timeout-minutes: 25
+        run: |
+          id=$(aws ssm send-command --document-name deploy-app --instance-ids i-0035f4f72360c0dcb \
+            --parameters "app=achievements,commit=$GITHUB_SHA" --query Command.CommandId --output text)
+          while :; do
+            sleep 5
+            status=$(aws ssm get-command-invocation --command-id "$id" --instance-id i-0035f4f72360c0dcb --query Status --output text 2>/dev/null || echo Pending)
+            case "$status" in Pending|InProgress|Delayed) ;; *) break ;; esac
+          done
+          aws ssm get-command-invocation --command-id "$id" --instance-id i-0035f4f72360c0dcb \
+            --query '[StandardOutputContent, StandardErrorContent]' --output text
+          echo "Status: $status"
+          [ "$status" = Success ]
       - run: echo "🍏 This job's status is ${{ job.status }}."
