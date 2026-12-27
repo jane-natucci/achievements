@@ -240,6 +240,20 @@ RSpec.describe SyncUserAchievementProgress do
       expect { call }.not_to change(Game, :count)
     end
 
+    it "imports a played game Steam leaves out of the owned list but shows as recently played, and syncs it right away" do
+      allow(Steam::Player).to receive(:recently_played_games).with(user.steam_id).and_return(
+        'games' => [{ 'appid' => 2_386_250, 'name' => 'It gets so lonely here', 'playtime_forever' => 64, 'img_icon_url' => 'hash' }]
+      )
+      allow(Steam::UserStats).to receive(:game_schema).with(2_386_250).and_return(schema_with_achievements(1))
+      allow(Steam::UserStats).to receive(:player_achievements).with(2_386_250, user.steam_id).and_return(
+        'achievements' => [{ 'apiname' => 'new_ach_0', 'achieved' => 1, 'unlocktime' => Time.utc(2026, 12, 19).to_i }]
+      )
+
+      expect { call }.to change(Game, :count).by(1)
+      game = Game.find_by(steam_app_id: 2_386_250)
+      expect(user.user_achievement_unlocks.joins(:achievement).where(achievements: { game_id: game.id }).count).to eq(1)
+    end
+
     it 'continues syncing existing games even if the owned-games lookup itself fails' do
       allow(Steam::Player).to receive(:owned_games).and_raise(StandardError, 'boom')
 

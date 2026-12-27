@@ -8,7 +8,8 @@ class SyncUserAchievementProgress
   end
 
   def call
-    import_newly_played_games!
+    recent = recently_played_entries
+    import_newly_played_games!(recent)
 
     # Every game here gets a full sync (first-class unlocks AND chain-node
     # progress, one Steam API call each) -- games get auto-imported uncapped
@@ -25,7 +26,7 @@ class SyncUserAchievementProgress
     #    someone's total library is) -- otherwise a game with no chain
     #    (the vast majority) would never get its first-class unlocks
     #    (achievement wall) synced at all once it drops out of both sets.
-    (chain_games + recently_played_games).uniq(&:id).each do |game|
+    (chain_games + Game.where(steam_app_id: recent.map { |entry| entry["appid"] }).to_a).uniq(&:id).each do |game|
       sync_progress_for_game!(game)
     rescue StandardError
       next
@@ -38,10 +39,8 @@ class SyncUserAchievementProgress
     Game.joins(:chains).distinct.to_a
   end
 
-  def recently_played_games
-    recently_played = Steam::Player.recently_played_games(user.steam_id)
-    app_ids = Array(recently_played["games"]).map { |entry| entry["appid"] }
-    Game.where(steam_app_id: app_ids).to_a
+  def recently_played_entries
+    Array(Steam::Player.recently_played_games(user.steam_id)["games"])
   rescue StandardError
     []
   end
@@ -50,10 +49,16 @@ class SyncUserAchievementProgress
 
   # SyncOwnedGames (onboarding) only imports a player's top N games by
   # playtime, so a game started afterwards can go unnoticed forever -- pick
-  # up anything played at all that we don't already know about, no cap.
-  def import_newly_played_games!
-    owned = Steam::Player.owned_games(user.steam_id, params: { include_appinfo: true, include_played_free_games: true })
-    played = Array(owned["games"]).select { |entry| entry["playtime_forever"].to_i.positive? }
+  # up anything played at all that we don't already know about, no cap. The recently played games count too: Steam
+  # leaves some out of the owned list (in December 2026 "It gets so lonely here", played and with 12 achievements,
+  # was in one list but not the other), and those were never imported.
+  def import_newly_played_games!(recent)
+    owned = begin
+      Array(Steam::Player.owned_games(user.steam_id, params: { include_appinfo: true, include_played_free_games: true })["games"])
+    rescue StandardError
+      []
+    end
+    played = (owned + recent).select { |entry| entry["playtime_forever"].to_i.positive? }.uniq { |entry| entry["appid"] }
     known_app_ids = Game.where(steam_app_id: played.map { |entry| entry["appid"] }).pluck(:steam_app_id).to_set
 
     played.reject { |entry| known_app_ids.include?(entry["appid"]) }.each do |entry|
