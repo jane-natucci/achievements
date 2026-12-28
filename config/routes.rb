@@ -1,7 +1,7 @@
 require "sidekiq/web"
 
-# ECS injects SIDEKIQ_USERNAME/SIDEKIQ_PASSWORD as env vars sourced from
-# SSM Parameter Store in production; local dev falls back to Rails
+# In production the k3s deploy (deploy-app in the ansible repo) sets
+# SIDEKIQ_USERNAME/SIDEKIQ_PASSWORD from SSM Parameter Store; local dev falls back to Rails
 # credentials (config/credentials.yml.enc, key: sidekiq.username/password).
 Sidekiq::Web.use(Rack::Auth::Basic) do |username, password|
   expected_username = ENV.fetch("SIDEKIQ_USERNAME") { Rails.application.credentials.dig(:sidekiq, :username) }
